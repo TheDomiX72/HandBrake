@@ -51,8 +51,8 @@ jobs:
         def run(args):
             p = subprocess.run(args, capture_output=True, text=True, errors="replace")
             if p.returncode:
-                print(p.stdout[-4000:], p.stderr[-4000:])
-                raise SystemExit("failed: " + " ".join(args))
+                print(p.stderr[-4000:])
+                raise RuntimeError(f"exit {p.returncode}: " + " ".join(args))
             return p
 
         def frames(path, pix):
@@ -86,24 +86,27 @@ jobs:
             return (f"DIVERSI {bad_frames}/{n} frame (primo {first}), {pixels} pixel, "
                     f"scarto max {biggest}, Y/U/V {planes}")
 
-        for pix, x264 in (("yuv420p", "x264"), ("yuv420p10le", "x264_10bit")):
+        # lossless x264: -q 0 (8 bit), -q -12 (10 bit), so decoded frames are the filter output
+        for pix, x264, lossless in (("yuv420p", "x264", "0"), ("yuv420p10le", "x264_10bit", "-12")):
             src = f"{tmp}/src-{pix}.mkv"
             run(["ffmpeg", "-v", "error", "-f", "lavfi",
                  "-i", f"testsrc2=size={W}x{H}:rate=30:duration=2",
                  "-vf", f"noise=alls=8:allf=t,format={pix}", "-c:v", "ffv1", src])
-            for codec, extra in (("ffv1", []),
-                                 (x264, ["--encoder-preset", "ultrafast", "-q", "22"])):
+            for label, quality in (("senza perdita", lossless), ("q22", "22")):
                 for filt, flags in (("nlmeans", ["--nlmeans=medium"]), ("nessun filtro", [])):
-                    out = {}
-                    for kind in ("base", "neon"):
-                        for i in (1, 2):
-                            out[kind, i] = f"{tmp}/{kind}{i}-{pix}-{codec}.mkv"
-                            run([f"{tmp}/cli-{kind}", "-i", src, "-o", out[kind, i], "-e", codec,
-                                 "--crop-mode", "none", *extra, *flags])
-                    fmt = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                               "stream=pix_fmt", "-of", "csv=p=0", out["base", 1]]).stdout.strip()
-                    msg = (f"uscita {fmt}. originale/originale: {compare(out['base', 1], out['base', 2], pix)}. "
-                           f"neon/neon: {compare(out['neon', 1], out['neon', 2], pix)}. "
-                           f"originale/neon: {compare(out['base', 1], out['neon', 1], pix)}")
-                    print(f"::notice title={pix} {codec} {filt}::{msg}")
+                    title = f"{pix} {label} {filt}"
+                    try:
+                        out = {}
+                        for kind in ("base", "neon"):
+                            for i in (1, 2):
+                                out[kind, i] = f"{tmp}/{kind}{i}.mkv"
+                                run([f"{tmp}/cli-{kind}", "-i", src, "-o", out[kind, i], "-e", x264,
+                                     "--crop-mode", "none", "--encoder-preset", "ultrafast",
+                                     "-q", quality, *flags])
+                        msg = (f"originale/originale: {compare(out['base', 1], out['base', 2], pix)}. "
+                               f"neon/neon: {compare(out['neon', 1], out['neon', 2], pix)}. "
+                               f"originale/neon: {compare(out['base', 1], out['neon', 1], pix)}")
+                    except RuntimeError as e:
+                        msg = str(e)
+                    print(f"::notice title={title}::{msg}", flush=True)
         PY
