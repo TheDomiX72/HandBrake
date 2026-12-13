@@ -1,9 +1,9 @@
 # Temporary branch: measures the NLMeans change on an Apple Silicon runner.
-name: NLMeans benchmark (Apple Silicon)
+name: NLMeans diagnosis (Apple Silicon)
 
 on:
   push:
-    branches: [bench-nlmeans]
+    branches: [diag-nlmeans]
 
 jobs:
   bench:
@@ -37,13 +37,16 @@ jobs:
         make -C build -j"$(sysctl -n hw.ncpu)"
         cp build/HandBrakeCLI "$RUNNER_TEMP/cli-base"
 
-    - name: Measure
+    - name: Diagnose
       shell: bash
       run: |
+        pip install -q numpy
         python3 - <<'PY'
-        import os, statistics, subprocess, time
+        import os, subprocess
+        import numpy as np
 
         tmp = os.environ["RUNNER_TEMP"]
+        W, H = 1920, 1080
 
         def run(args):
             p = subprocess.run(args, capture_output=True, text=True, errors="replace")
@@ -52,43 +55,55 @@ jobs:
                 raise SystemExit("failed: " + " ".join(args))
             return p
 
-        chip = run(["sysctl", "-n", "machdep.cpu.brand_string"]).stdout.strip()
-        rows = []
-        for label, pix, encoder in (("8 bit", "yuv420p", "x264"),
-                                    ("10 bit", "yuv420p10le", "x264_10bit")):
+        def frames(path, pix):
+            size = W * H * 3 // 2 * (2 if "10" in pix else 1)
+            p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", path, "-f", "rawvideo",
+                                  "-pix_fmt", pix, "-"], stdout=subprocess.PIPE)
+            while True:
+                data = p.stdout.read(size)
+                if len(data) < size:
+                    break
+                yield np.frombuffer(data, np.uint16 if "10" in pix else np.uint8)
+            p.wait()
+
+        def compare(a, b, pix):
+            n = bad_frames = pixels = biggest = 0
+            planes = [0, 0, 0]
+            first = None
+            for x, y in zip(frames(a, pix), frames(b, pix)):
+                d = np.abs(x.astype(np.int32) - y.astype(np.int32))
+                if d.any():
+                    bad_frames += 1
+                    first = n if first is None else first
+                    pixels += int(np.count_nonzero(d))
+                    biggest = max(biggest, int(d.max()))
+                    planes[0] += int(np.count_nonzero(d[:W * H]))
+                    planes[1] += int(np.count_nonzero(d[W * H:W * H * 5 // 4]))
+                    planes[2] += int(np.count_nonzero(d[W * H * 5 // 4:]))
+                n += 1
+            if not bad_frames:
+                return f"uguali ({n} frame)"
+            return (f"DIVERSI {bad_frames}/{n} frame (primo {first}), {pixels} pixel, "
+                    f"scarto max {biggest}, Y/U/V {planes}")
+
+        for pix, x264 in (("yuv420p", "x264"), ("yuv420p10le", "x264_10bit")):
             src = f"{tmp}/src-{pix}.mkv"
             run(["ffmpeg", "-v", "error", "-f", "lavfi",
-                 "-i", "testsrc2=size=1920x1080:rate=30:duration=10",
+                 "-i", f"testsrc2=size={W}x{H}:rate=30:duration=2",
                  "-vf", f"noise=alls=8:allf=t,format={pix}", "-c:v", "ffv1", src])
-            seconds, hashes = {}, {}
-            for _ in range(3):
-                for kind in ("base", "neon"):
-                    out = f"{tmp}/{kind}-{pix}.mkv"
-                    start = time.monotonic()
-                    p = run([f"{tmp}/cli-{kind}", "-i", src, "-o", out, "-e", encoder,
-                             "--encoder-preset", "ultrafast", "-q", "22",
-                             "--crop-mode", "none", "--nlmeans=medium"])
-                    seconds.setdefault(kind, []).append(time.monotonic() - start)
-                    used_neon = "NLMeans using NEON" in p.stderr + p.stdout
-                    if used_neon != (kind == "neon"):
-                        raise SystemExit(f"{kind}: unexpected NEON state {used_neon}")
-            for kind in ("base", "neon"):
-                text = run(["ffmpeg", "-v", "error", "-i", f"{tmp}/{kind}-{pix}.mkv",
-                            "-f", "framemd5", "-"]).stdout
-                hashes[kind] = [l.split(",")[-1].strip() for l in text.splitlines()
-                                if l and not l.startswith("#")]
-            base = statistics.median(seconds["base"])
-            neon = statistics.median(seconds["neon"])
-            same = hashes["base"] == hashes["neon"]
-            rows.append((label, base, neon, base / neon, len(hashes["neon"]), same))
-            print(f"::notice title=NLMeans {label}::{chip}: senza {base:.2f}s, con NEON {neon:.2f}s, "
-                  f"{base / neon:.2f}x sull'intera codifica, {len(hashes['neon'])} frame, identici: {same}")
-
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-            f.write(f"### NLMeans medium, 1080p, x264 ultrafast, {chip}\n\n")
-            f.write("| | senza | con NEON | guadagno | frame identici |\n|---|---|---|---|---|\n")
-            for label, base, neon, ratio, n, same in rows:
-                f.write(f"| {label} | {base:.2f}s | {neon:.2f}s | {ratio:.2f}x | {same} ({n}) |\n")
-        if not all(r[5] for r in rows):
-            raise SystemExit("output differs")
+            for codec, extra in (("ffv1", []),
+                                 (x264, ["--encoder-preset", "ultrafast", "-q", "22"])):
+                for filt, flags in (("nlmeans", ["--nlmeans=medium"]), ("nessun filtro", [])):
+                    out = {}
+                    for kind in ("base", "neon"):
+                        for i in (1, 2):
+                            out[kind, i] = f"{tmp}/{kind}{i}-{pix}-{codec}.mkv"
+                            run([f"{tmp}/cli-{kind}", "-i", src, "-o", out[kind, i], "-e", codec,
+                                 "--crop-mode", "none", *extra, *flags])
+                    fmt = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                               "stream=pix_fmt", "-of", "csv=p=0", out["base", 1]]).stdout.strip()
+                    msg = (f"uscita {fmt}. originale/originale: {compare(out['base', 1], out['base', 2], pix)}. "
+                           f"neon/neon: {compare(out['neon', 1], out['neon', 2], pix)}. "
+                           f"originale/neon: {compare(out['base', 1], out['neon', 1], pix)}")
+                    print(f"::notice title={pix} {codec} {filt}::{msg}")
         PY
