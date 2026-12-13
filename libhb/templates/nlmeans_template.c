@@ -647,6 +647,47 @@ static void FUNC(build_integral_scalar)(void *integral,
     }
 }
 
+// Weight one row of displaced pixels using the patch differences
+// taken from the integral image, and add them to the running sums
+static void FUNC(accumulate_row_scalar)(struct PixelSum *sum,
+                                        const void      *integral_top,
+                                        const void      *integral_bottom,
+                                        const void      *in_compare,
+                                        int              width,
+                                        int              n,
+                                        const float     *exptable,
+                                        float            weight_fact_table,
+                                        uint64_t         diff_max)
+{
+    const integral_pixel *integral_ptr1 = integral_top;
+    const integral_pixel *integral_ptr2 = integral_bottom;
+    const pixel *compare = in_compare;
+
+    for (int x = 0; x < width; x++)
+    {
+        // Difference between patches
+        const integral_pixel diff = (integral_pixel)(integral_ptr2[n] - integral_ptr2[0] - integral_ptr1[n] + integral_ptr1[0]);
+
+        // Sum pixel with weight
+        if (diff < diff_max)
+        {
+            const int diffidx = (int)(diff * weight_fact_table);
+
+            if (diffidx < NLMEANS_EXPSIZE)
+            {
+                //float weight = exp(-diff*weightFact);
+                const float weight = exptable[diffidx];
+
+                sum[x].weight_sum += weight;
+                sum[x].pixel_sum  += weight * compare[x];
+            }
+        }
+
+        integral_ptr1++;
+        integral_ptr2++;
+    }
+}
+
 static void FUNC(nlmeans_plane)(NLMeansFunctions *functions,
                                 Frame *frame,
                                 int slot,
@@ -680,8 +721,9 @@ static void FUNC(nlmeans_plane)(NLMeansFunctions *functions,
 
     // Allocate integral image
     const int integral_stride    = ((dst_w + n + 15) / 16 * 16) + 2 * 16;
-    integral_pixel* const integral_mem = calloc(integral_stride * (dst_h + n + 1), sizeof(integral_pixel));
-    integral_pixel* const integral     = integral_mem + integral_stride + 16;
+    const int integral_size      = functions->integral_size;
+    uint8_t* const integral_mem  = calloc(integral_stride * (dst_h + n + 1), integral_size);
+    uint8_t* const integral      = integral_mem + (integral_stride + 16) * integral_size;
 
     // Iterate through available frames; temporal neighbors wrap around the buffer pool
     for (int f = 0; f < nframes; f++)
@@ -738,33 +780,15 @@ static void FUNC(nlmeans_plane)(NLMeansFunctions *functions,
                 // Average displacement
                 for (int y = 0; y < dst_h; y++)
                 {
-                    const integral_pixel *integral_ptr1 = integral + (y  -1)*integral_stride - 1;
-                    const integral_pixel *integral_ptr2 = integral + (y+n-1)*integral_stride - 1;
-
-                    for (int x = 0; x < dst_w; x++)
-                    {
-
-                        // Difference between patches
-                        const integral_pixel diff = (integral_pixel)(integral_ptr2[n] - integral_ptr2[0] - integral_ptr1[n] + integral_ptr1[0]);
-
-                        // Sum pixel with weight
-                        if (diff < diff_max)
-                        {
-                            const int diffidx = (int)(diff * weight_fact_table);
-
-                            if (diffidx < NLMEANS_EXPSIZE)
-                            {
-                                //float weight = exp(-diff*weightFact);
-                                const float weight = exptable[diffidx];
-
-                                tmp_data[y*dst_w + x].weight_sum += weight;
-                                tmp_data[y*dst_w + x].pixel_sum  += weight * compare[(y+dy)*bw + x + dx];
-                            }
-                        }
-
-                        integral_ptr1++;
-                        integral_ptr2++;
-                    }
+                    functions->accumulate_row(tmp_data + y*dst_w,
+                                              integral + ((y  -1)*integral_stride - 1) * integral_size,
+                                              integral + ((y+n-1)*integral_stride - 1) * integral_size,
+                                              compare + (y+dy)*bw + dx,
+                                              dst_w,
+                                              n,
+                                              exptable,
+                                              weight_fact_table,
+                                              diff_max);
                 }
             }
         }

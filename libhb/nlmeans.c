@@ -87,7 +87,6 @@
 #define NLMEANS_STRENGTH_MAX 63
 #define NLMEANS_PATCH_SIZE_MAX 15
 #define NLMEANS_FRAMES_MAX  32
-#define NLMEANS_EXPSIZE     128
 
 typedef struct
 {
@@ -110,12 +109,6 @@ typedef struct
     BorderedPlane plane[3];
     hb_buffer_t *buf;        // input buf sidedata
 } Frame;
-
-struct PixelSum
-{
-    float weight_sum;
-    float pixel_sum;
-};
 
 typedef struct
 {
@@ -246,31 +239,42 @@ static int nlmeans_init(hb_filter_object_t *filter,
     switch (pv->depth)
     {
         case 8:
+            functions->integral_size  = sizeof(uint32_t);
             functions->build_integral = build_integral_scalar_8;
+            functions->accumulate_row = accumulate_row_scalar_8;
             pv->nlmeans_alloc         = nlmeans_alloc_8;
             pv->nlmeans_prefilter     = nlmeans_prefilter_8;
             pv->nlmeans_deborder      = nlmeans_deborder_8;
             pv->nlmeans_plane         = nlmeans_plane_8;
         #if defined(ARCH_X86)
             nlmeans_init_x86(functions, 8);
+        #elif defined(__aarch64__)
+            nlmeans_init_arm(functions, 8);
         #endif
             break;
 
         case 10:
         case 12:
         case 16:
+            functions->integral_size  = sizeof(uint64_t);
             functions->build_integral = build_integral_scalar_16;
+            functions->accumulate_row = accumulate_row_scalar_16;
             pv->nlmeans_alloc         = nlmeans_alloc_16;
             pv->nlmeans_prefilter     = nlmeans_prefilter_16;
             pv->nlmeans_deborder      = nlmeans_deborder_16;
             pv->nlmeans_plane         = nlmeans_plane_16;
         #if defined(ARCH_X86)
             nlmeans_init_x86(functions, 16);
+        #elif defined(__aarch64__)
+            // The shift accounts for MSB aligned formats
+            nlmeans_init_arm(functions, pv->depth + desc->comp[0].shift);
         #endif
             break;
 
         default:
+            functions->integral_size  = sizeof(uint64_t);
             functions->build_integral = build_integral_scalar_16;
+            functions->accumulate_row = accumulate_row_scalar_16;
             pv->nlmeans_alloc         = nlmeans_alloc_16;
             pv->nlmeans_prefilter     = nlmeans_prefilter_16;
             pv->nlmeans_deborder      = nlmeans_deborder_16;

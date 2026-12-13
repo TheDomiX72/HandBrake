@@ -11,8 +11,22 @@
 #ifndef HANDBRAKE_NLMEANS_H
 #define HANDBRAKE_NLMEANS_H
 
+#include <stdint.h>
+
+#define NLMEANS_EXPSIZE     128
+
+struct PixelSum
+{
+    float weight_sum;
+    float pixel_sum;
+};
+
 typedef struct
 {
+    // Bytes per integral image element, as written by build_integral
+    // and read by accumulate_row
+    int integral_size;
+
     void (*build_integral)(void *integral,
                            int       integral_stride,
                      const void  *src,
@@ -26,9 +40,20 @@ typedef struct
                            int    dx,
                            int    dy,
                            int    n);
+    void (*accumulate_row)(struct PixelSum *sum,
+                           const void      *integral_top,
+                           const void      *integral_bottom,
+                           const void      *compare,
+                           int              width,
+                           int              n,
+                           const float     *exptable,
+                           float            weight_fact_table,
+                           uint64_t         diff_max);
 } NLMeansFunctions;
 
 void nlmeans_init_x86(NLMeansFunctions *functions,
+                             const int  depth);
+void nlmeans_init_arm(NLMeansFunctions *functions,
                              const int  depth);
 
 #endif // HANDBRAKE_NLMEANS_H
