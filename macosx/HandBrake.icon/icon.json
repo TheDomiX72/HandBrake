@@ -53,35 +53,35 @@
             }
           ],
           "hidden" : false,
-          "image-name" : "HandBrake-v2-1658×1721.png",
-          "name" : "HandBrake-v2-1658×1721",
+          "image-name" : "HandBrake-Silicon-1024.png",
+          "name" : "HandBrake-Silicon-1024",
           "position-specializations" : [
             {
               "value" : {
-                "scale" : 0.54,
+                "scale" : 1,
                 "translation-in-points" : [
-                  21,
-                  -2
+                  0,
+                  0
                 ]
               }
             },
             {
               "idiom" : "square",
               "value" : {
-                "scale" : 0.54,
+                "scale" : 1,
                 "translation-in-points" : [
-                  21,
-                  -2
+                  0,
+                  0
                 ]
               }
             },
             {
               "idiom" : "watchOS",
               "value" : {
-                "scale" : 0.52,
+                "scale" : 1,
                 "translation-in-points" : [
-                  21,
-                  -10
+                  0,
+                  0
                 ]
               }
             }
