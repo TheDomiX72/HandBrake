@@ -8,6 +8,11 @@
 
 int main(int argc, const char **argv)
 {
+    // This is an unofficial build: never check the official appcast on its own.
+    // Sparkle gives the user defaults priority over Info.plist, so a value saved
+    // by a previous HandBrake install would turn the check back on.
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"SUEnableAutomaticChecks"];
+
     // Register a signal handler using grand central dispatch.
     dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, dispatch_get_main_queue());
     dispatch_source_set_event_handler(source, ^{
